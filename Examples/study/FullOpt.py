@@ -199,6 +199,10 @@ p.add_argument("--w-r", type=float, default=0.0, help="weight of (hand-off r - t
 p.add_argument("--alpha-target-deg", type=float, default=None,
                help="target angle of the mean momentum at the hand-off from the local tangent, + = outward [deg]")
 p.add_argument("--w-alpha", type=float, default=0.0, help="weight of (alpha - target) / 1 deg; 0 = off")
+p.add_argument("--max-volt-kv", type=float, default=0.0,
+               help="cap on the OPERATING spiral voltage [kV per electrode] = the centering solve x vscale (2026-11-21: +-13 kV for "
+                    "the low-voltage case, +-16 kV at most for the high-voltage one). One-sided residual; 0 = off")
+p.add_argument("--w-volt", type=float, default=10.0, help="weight of the voltage cap residual: w * (V - cap) per 0.1 kV over")
 a = p.parse_args()
 if (a.w_r > 0 and a.r_target_mm is None) or (a.w_alpha > 0 and a.alpha_target_deg is None):
     raise SystemExit("--w-r needs --r-target-mm and --w-alpha needs --alpha-target-deg")
@@ -428,7 +432,8 @@ _res_names = (["{}angle/3mrad x{:g}".format("robust " if a.robust_angle else "",
               + (["lost/1pt x{:g}".format(a.w_loss)] if a.w_loss > 0 else []) + (["lost on HV/1pt x{:g}".format(a.w_hv)] if a.w_hv > 0 else [])
               + (["steel"] if a.w_fit > 0 else []) + (["gap<{:g}mm x{:g}/mm".format(a.min_gap, a.w_gap)] if a.min_gap > 0 else [])
               + (["hand-off r-{:g}mm/1mm x{:g}".format(a.r_target_mm, a.w_r)] if a.w_r > 0 else [])
-              + (["alpha-{:g}deg/1deg x{:g}".format(a.alpha_target_deg, a.w_alpha)] if a.w_alpha > 0 else []))
+              + (["alpha-{:g}deg/1deg x{:g}".format(a.alpha_target_deg, a.w_alpha)] if a.w_alpha > 0 else [])
+              + (["spiral V>{:g}kV/0.1kV x{:g}".format(a.max_volt_kv, a.w_volt)] if a.max_volt_kv > 0 else []))
 stamp("  residuals: {}; {} free knobs -> DFO-LS's initial model takes {} evaluations".format(" | ".join(_res_names), len(FREE), len(FREE) + 1))
 
 if a.dry_run:
@@ -555,7 +560,8 @@ def residuals(m):
         return np.array([10.0] * (4 + (1 if a.w_z100 > 0 else 0) + (1 if a.w_de > 0 else 0) + (1 if a.w_dt > 0 else 0)
                                   + (1 if a.w_loss > 0 else 0) + (1 if a.w_hv > 0 else 0)
                                   + (1 if a.w_fit > 0 else 0) + (1 if a.min_gap > 0 else 0)
-                                  + (1 if a.w_r > 0 else 0) + (1 if a.w_alpha > 0 else 0)))
+                                  + (1 if a.w_r > 0 else 0) + (1 if a.w_alpha > 0 else 0)
+                                  + (1 if a.max_volt_kv > 0 else 0)))
     ang = m.get("zp_h_rms", m["zp_rms"])
     if a.robust_angle:
         ang = m.get("zp_h_robust") or ang
@@ -581,6 +587,9 @@ def residuals(m):
     if a.w_alpha > 0:                                                # 1 deg off the exit-direction target = one unit
         al_ = m.get("alpha_deg")
         r.append(a.w_alpha * ((al_ - a.alpha_target_deg) if al_ is not None else 10.0))
+    if a.max_volt_kv > 0:                                            # operating spiral voltage over the cap, per 0.1 kV
+        v_op = m.get("voltage_op_kV")
+        r.append(a.w_volt * (max(0.0, v_op - a.max_volt_kv) / 0.1 if v_op is not None else 10.0))
     return np.array(r)
 
 
@@ -672,6 +681,8 @@ def evaluate(x):
         m = measure(edir, tag)
         m["n_steel"] = n_steel
         m["electrode_gap_mm"] = _g
+        m["vscale"] = vscale
+        m["voltage_op_kV"] = None if m["voltage_V"] is None else 1e-3 * float(m["voltage_V"]) * vscale
     except Exception as exc:               # a collision / failed build / failed solve counts as a bad point, not a crash
         err = str(exc).splitlines()[-1][:200] if str(exc) else repr(exc)
     if not a.keep_basis and os.path.isdir(bdir):
