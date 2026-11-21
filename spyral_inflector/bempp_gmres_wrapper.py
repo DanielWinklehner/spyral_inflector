@@ -266,8 +266,23 @@ def _gmres_single_op_imp(
 
     if use_gpu_actual:
         bempp_cl.api.log("Starting GMRES iteration on GPU (CuPy)")
-        x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
-    else:
+        # 2026-11-21: with four dense solves on one GPU at once (two A/B runs and two corner passes) the host-to-device
+        # copy failed with cudaErrorAlreadyMapped in the pinned staging buffer. Free the pools and retry once; if that
+        # fails too, solve on the CPU (same tolerance) instead of failing the whole run.
+        try:
+            x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
+        except Exception as exc:  # noqa: BLE001 - any CUDA/CuPy failure
+            bempp_cl.api.log("GPU GMRES failed ({}); freeing the CuPy pools and retrying once".format(exc))
+            _free_cupy_pools()
+            time.sleep(15)
+            try:
+                x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
+            except Exception as exc2:  # noqa: BLE001
+                bempp_cl.api.log("GPU GMRES failed again ({}); solving on the CPU (scipy)".format(exc2))
+                _free_cupy_pools()
+                use_gpu_actual = False
+                M = _resolve_preconditioner(preconditioner, A_op, False)
+    if not use_gpu_actual:
         if use_gpu and not CUPY_AVAILABLE:
             bempp_cl.api.log("CuPy not available, falling back to CPU scipy")
         bempp_cl.api.log("Starting GMRES iteration on CPU (scipy)")
@@ -335,8 +350,23 @@ def _gmres_block_op_imp(
 
     if use_gpu_actual:
         bempp_cl.api.log("Starting GMRES iteration on GPU (CuPy)")
-        x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
-    else:
+        # 2026-11-21: with four dense solves on one GPU at once (two A/B runs and two corner passes) the host-to-device
+        # copy failed with cudaErrorAlreadyMapped in the pinned staging buffer. Free the pools and retry once; if that
+        # fails too, solve on the CPU (same tolerance) instead of failing the whole run.
+        try:
+            x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
+        except Exception as exc:  # noqa: BLE001 - any CUDA/CuPy failure
+            bempp_cl.api.log("GPU GMRES failed ({}); freeing the CuPy pools and retrying once".format(exc))
+            _free_cupy_pools()
+            time.sleep(15)
+            try:
+                x, info, res = _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=M)
+            except Exception as exc2:  # noqa: BLE001
+                bempp_cl.api.log("GPU GMRES failed again ({}); solving on the CPU (scipy)".format(exc2))
+                _free_cupy_pools()
+                use_gpu_actual = False
+                M = _resolve_preconditioner(preconditioner, A_op, False)
+    if not use_gpu_actual:
         if use_gpu and not CUPY_AVAILABLE:
             bempp_cl.api.log("CuPy not available, falling back to CPU scipy")
         bempp_cl.api.log("Starting GMRES iteration on CPU (scipy)")
@@ -365,6 +395,17 @@ def _gmres_block_op_imp(
         return res_fun, info, iteration_count
 
     return res_fun, info
+
+
+def _free_cupy_pools():
+    """Release CuPy's cached device and pinned host memory (after a failed GPU solve)."""
+    if not CUPY_AVAILABLE:
+        return
+    try:
+        _cp.get_default_memory_pool().free_all_blocks()
+        _cp.get_default_pinned_memory_pool().free_all_blocks()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _gmres_gpu(A_op, b_vec, tol, restart, maxiter, return_residuals, M=None):
