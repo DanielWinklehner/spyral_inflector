@@ -33,6 +33,8 @@ profiles Q1(s), Q2(s) piecewise linearly on 3 nodes each and cut the rf phase sp
                              particle N periods late sees the same phase; beam_report.py's definition) / 10 deg.
   --w-loss, --w-hv           (2026-10-24) QuadOptN's loss terms: w * 100 * (1 - T) and w * points lost on HV electrodes, so a
                              shape round sees transmission (sp1's objective did not).
+  --w-anode                  (2026-11-22) w * points lost on SI_Anode alone (one point = one unit), next to --w-hv: the
+                             anode singled out (Daniel, for the narrow-gap stage-3 design).
   --free-height              (2026-11-10) the electric radius A of the design orbit (= the inflector height; A = T / (q E / 2),
                              E = 2 V / gap) as a knob height_mm: the design voltage becomes T gap / A. Without it V/gap is the run's
                              and A is fixed. With B and T fixed, the hand-off radius AND the exit direction need A and k' together
@@ -184,6 +186,9 @@ p.add_argument("--w-loss", type=float, default=0.0,
 p.add_argument("--w-hv", type=float, default=0.0,
                help="weight of the fraction lost on HV electrodes (spiral electrodes AND quad poles) / 1 point, QuadOptN's term (Daniel "
                     "wants losses on grounded apertures). 0 = off; needs its own --out-name")
+p.add_argument("--w-anode", type=float, default=0.0,
+               help="weight of the fraction lost on SI_Anode alone / 1 point (2026-11-22, the anode singled out); 0 = off; "
+                    "needs its own --out-name")
 p.add_argument("--min-gap", type=float, default=0.0,
                help="minimum anode-cathode distance [mm] (Daniel, 2026-10-15: the electrodes nearly touched at the exit end - a sure "
                     "spark). Measured exactly on the evaluation's solids; 0 = off")
@@ -433,6 +438,7 @@ stamp("  bounds: " + ", ".join("{} [{:g}, {:g}]".format(n, lo, hi) for n, lo, hi
 _res_names = (["{}angle/3mrad x{:g}".format("robust " if a.robust_angle else "", a.w_angle), "floor", "height/0.3mm", "angle centroid/2mrad"] + (["z100/5mm"] if a.w_z100 > 0 else [])
               + (["dE/1keV x{:g}".format(a.w_de)] if a.w_de > 0 else []) + (["phase/10deg x{:g}".format(a.w_dt)] if a.w_dt > 0 else [])
               + (["lost/1pt x{:g}".format(a.w_loss)] if a.w_loss > 0 else []) + (["lost on HV/1pt x{:g}".format(a.w_hv)] if a.w_hv > 0 else [])
+              + (["lost on anode/1pt x{:g}".format(a.w_anode)] if a.w_anode > 0 else [])
               + (["steel"] if a.w_fit > 0 else []) + (["gap<{:g}mm x{:g}/mm".format(a.min_gap, a.w_gap)] if a.min_gap > 0 else [])
               + (["hand-off r-{:g}mm/1mm x{:g}".format(a.r_target_mm, a.w_r)] if a.w_r > 0 else [])
               + (["alpha-{:g}deg/1deg x{:g}".format(a.alpha_target_deg, a.w_alpha)] if a.w_alpha > 0 else [])
@@ -552,6 +558,7 @@ def measure(out_dir, tag, core_only=None):
             "n": int(ok.sum()), "n_particles": int(n_all), "n_tail": int(tail.sum()), "n_tail_through": int((crossed & tail).sum()),
             "whole_file": not core_only, "f_lost_si": sum(lbe.get(k_, 0) for k_ in SI_ELECTRODES) / n_all,
             "f_lost_hv": sum(v_ for k_, v_ in lbe.items() if k_ in SI_ELECTRODES or (k_.startswith("D") and k_[1:].isdigit())) / n_all,
+            "f_lost_anode": lbe.get("SI_Anode", 0) / n_all,
             "voltage_V": s.get("voltages", {}).get("SI_Anode")}
 
 
@@ -561,7 +568,7 @@ T_FLOOR = a.t_floor          # set after the seed evaluation if None
 def residuals(m):
     if m is None:
         return np.array([10.0] * (4 + (1 if a.w_z100 > 0 else 0) + (1 if a.w_de > 0 else 0) + (1 if a.w_dt > 0 else 0)
-                                  + (1 if a.w_loss > 0 else 0) + (1 if a.w_hv > 0 else 0)
+                                  + (1 if a.w_loss > 0 else 0) + (1 if a.w_hv > 0 else 0) + (1 if a.w_anode > 0 else 0)
                                   + (1 if a.w_fit > 0 else 0) + (1 if a.min_gap > 0 else 0)
                                   + (1 if a.w_r > 0 else 0) + (1 if a.w_alpha > 0 else 0)
                                   + (1 if a.max_volt_kv > 0 else 0)))
@@ -579,6 +586,8 @@ def residuals(m):
         r.append(a.w_loss * 100.0 * (1.0 - m["transmission"]))       # one point of transmission lost = one unit (QuadOptN's term)
     if a.w_hv > 0:
         r.append(a.w_hv * 100.0 * m.get("f_lost_hv", m.get("f_lost_si", 0.0)))   # one point lost on HV electrodes = one unit
+    if a.w_anode > 0:
+        r.append(a.w_anode * 100.0 * m.get("f_lost_anode", 0.0))   # one point lost on SI_Anode = one unit
     if a.w_fit > 0:
         r.append(a.w_fit * float(m.get("n_steel", 0)) / 1.0)          # one conductor mesh vertex in pole steel = one unit
     if a.min_gap > 0:
