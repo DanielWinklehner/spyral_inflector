@@ -134,6 +134,9 @@ p.add_argument("--core-only", action="store_true",
 p.add_argument("--sc-min-particles", type=int, default=200,
                help="whole-file loop: stop re-solving the space charge below this many depositing particles (the late tail)")
 p.add_argument("--seed-only", action="store_true", help="evaluate the seed, write the report, no DFO-LS (smoke tests)")
+p.add_argument("--best-min-gap", type=float, default=None,
+               help="the winner (best_knobs.json) is the best evaluation whose anode-cathode gap is at least this [mm]: a hard rule on "
+                    "top of the soft --min-gap residual (2026-11-22, the v7 night: a 7.8 mm point won by a hair)")
 p.add_argument("--final", action="store_true",
                help="after DFO-LS, re-run the WINNER with EVERY particle of the RFQ file (core + tail, --stragglers) at --current-ma: "
                     "its spiral basis re-solved, SCLevel --final's space-charge settings (--final-h, --final-resolve-every), hand-off "
@@ -751,6 +754,11 @@ else:
 
 # ---------------------------------------------------------------- report and best knobs (from the cache, best objective)
 good = [e for e in evals if e["measure"] is not None]
+if a.best_min_gap is not None:
+    ok = [e for e in good if (e["measure"].get("electrode_gap_mm") or 0.0) >= a.best_min_gap]
+    stamp("  --best-min-gap {:g} mm: {} of {} evaluations qualify{}".format(
+        a.best_min_gap, len(ok), len(good), "" if ok else "; none does, so the rule is ignored"))
+    good = ok or good
 best = min(good, key=lambda e: e["objective"])
 # --interim writes only into <out>/interim_<tag>/: the running optimizer keeps its own report, best_knobs.json and final/
 REP_DIR = os.path.join(OUT, "interim_" + best["tag"]) if a.interim else OUT
