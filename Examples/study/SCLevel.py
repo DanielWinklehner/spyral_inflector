@@ -54,6 +54,15 @@ p.add_argument("--max-ddz", type=float, default=0.003)
 p.add_argument("--iters", type=int, default=3)
 p.add_argument("--tol-z", type=float, default=0.3e-3, help="[m]")
 p.add_argument("--tol-zp", type=float, default=2.0e-3, help="[rad]")
+p.add_argument("--target-z-mm", type=float, default=0.0,
+               help="(2026-11-23) the height the core loop aims at [mm]: Newton and --tol-z act on (height - target). Use it to aim "
+                    "out a loop-to-every-particle offset measured at the same geometry. 0 = as before")
+p.add_argument("--target-zp-mrad", type=float, default=0.0,
+               help="(2026-11-23) the angle the core loop aims at [mrad], as --target-z-mm. 0 = as before")
+p.add_argument("--start-shift-mm", type=float, default=0.0,
+               help="(2026-11-23) start at the run's design orbit with the assembly shifted by this much along z [mm] (the dz knob: "
+                    "an exact field translation, no rebuild). With --iters 0 and --final: the every-particle run at that shift, the "
+                    "dz-only correction of a pass whose every-particle run missed. 0 = as before")
 p.add_argument("--res", type=float, default=None, help="resolution of the re-solved spiral basis [m]; default: the run's basis grid (and its box)")
 p.add_argument("--geo-h", type=float, default=0.005)
 p.add_argument("--geo-res", type=float, default=0.005,
@@ -274,11 +283,21 @@ def evaluate(t_exit, dz, label):
 
 
 # ---------------------------------------------------------------- Newton on the measured Jacobian
+TZ, TZP = 1e-3 * a.target_z_mm, 1e-3 * a.target_zp_mrad      # 0, 0 unless aimed (2026-11-23)
+
+
+def inside(m):
+    return abs(m["z"] - TZ) < a.tol_z and abs(m["zp"] - TZP) < a.tol_zp
+
+
+if TZ or TZP or a.start_shift_mm:
+    stamp("  aim: height {:+.3f} mm, angle {:+.3f} mrad (tolerance {:.2f} mm / {:.2f} mrad about it); start shift {:+.4f} mm, {} Newton "
+          "iterations at most".format(a.target_z_mm, a.target_zp_mrad, 1e3 * a.tol_z, 1e3 * a.tol_zp, a.start_shift_mm, a.iters))
 history = []
-t_exit, dz = t_exit0, dz0
+t_exit, dz = t_exit0, dz0 + 1e-3 * a.start_shift_mm
 cur = evaluate(t_exit, dz, "0")
 history.append(cur)
-converged = abs(cur["z"]) < a.tol_z and abs(cur["zp"]) < a.tol_zp
+converged = inside(cur)
 for it in range(1, a.iters + 1):
     if converged:
         break
@@ -290,7 +309,7 @@ for it in range(1, a.iters + 1):
                   [(mt["zp"] - cur["zp"]) / dt_eff, (mz["zp"] - cur["zp"]) / a.ddz]])
     stamp("  J = [[dz/dt {:+.2e} m/deg, dz/ddz {:+.3f}], [dzp/dt {:+.2e} rad/deg, dzp/ddz {:+.3f} rad/m]]".format(J[0, 0], J[0, 1], J[1, 0], J[1, 1]))
     try:
-        step = -np.linalg.solve(J, np.array([cur["z"], cur["zp"]]))
+        step = -np.linalg.solve(J, np.array([cur["z"] - TZ, cur["zp"] - TZP]))
     except np.linalg.LinAlgError:
         stamp("  singular Jacobian; stopping")
         break
@@ -301,13 +320,14 @@ for it in range(1, a.iters + 1):
     stamp("  step: dt {:+.3f} deg, ddz {:+.2f} mm (damping {:.2f}) -> truncation {:.3f} deg, dz {:+.2f} mm".format(step[0], 1e3 * step[1], scale, t_exit, 1e3 * dz))
     cur = evaluate(t_exit, dz, str(it))
     history.append(cur)
-    converged = abs(cur["z"]) < a.tol_z and abs(cur["zp"]) < a.tol_zp
+    converged = inside(cur)
 stamp("levelled: exit truncation {:.3f} deg, dz {:+.2f} mm -> height {:+.2f} mm, angle {:+.1f} mrad ({})".format(
     t_exit, 1e3 * dz, 1e3 * cur["z"], 1e3 * cur["zp"], "converged" if converged else "not converged"))
+aim = {"target_z_m": TZ, "target_zp_rad": TZP, "start_shift_m": 1e-3 * a.start_shift_mm} if (TZ or TZP or a.start_shift_mm) else {}
 with open(os.path.join(OUT, "sc_level.json"), "w") as fh:
     json.dump({"vscale": a.vscale, "current_ma": a.current_ma, "n": a.n, "h_m": a.h, "resolve_every": a.resolve_every, "bfield": a.bfield, "particles": a.particles, "quads": quads, "quad_rotation_deg": QROT, "history": history, "t_exit_deg": t_exit, "dz_m": dz, "dz0_m": dz0,
                "shift_z_m": dz - dz0, "converged": converged, "basis": cur["basis"],
-               "bquads": BQUADS, "bquads_set": BQUADS_SET}, fh, indent=2)
+               "bquads": BQUADS, "bquads_set": BQUADS_SET, **aim}, fh, indent=2)
 
 # ---------------------------------------------------------------- final runs at the levelled setting
 final = {}
@@ -350,6 +370,10 @@ for m in history:
         1e3 * m["z_rms"], 1e3 * m["zp_rms"], 100 * m["transmission"]))
 L += ["", "**Levelled: exit truncation {:.3f} deg, dz {:+.2f} mm (shift {:+.2f} mm from the run); height {:+.2f} mm, angle {:+.1f} mrad ({}).**".format(
     t_exit, 1e3 * dz, 1e3 * (dz - dz0), 1e3 * cur["z"], 1e3 * cur["zp"], "converged" if converged else "not converged")]
+if aim:
+    L += ["", "Aimed loop: height {:+.3f} mm, angle {:+.3f} mrad (the tolerances act about these); start shift {:+.4f} mm from the run's "
+          "dz; at most {} Newton iterations. The every-particle row below is measured about zero.".format(
+              a.target_z_mm, a.target_zp_mrad, a.start_shift_mm, a.iters)]
 if final:
     L += ["", "## Every particle at the levelled setting", "", "| run | transmitted | core | tail | height [mm] | angle [mrad] | rms angle | "
           "cathode hits | cathode past 0.5 / 0.667 / 0.75 of the path [particles (mA)]{} |".format(
