@@ -106,6 +106,7 @@ def run_cmd(cmd, log_path):
 
 from spyral_inflector.tracking.deck import particle_rows  # noqa: E402
 from spyral_inflector.tracking.geometry_point import build_geometry  # noqa: E402
+from spyral_inflector.tracking.late_hits import LATE_FRACTIONS, design_trajectory, late_hits, late_key  # noqa: E402
 
 geo0 = jload(os.path.join(RUN, "geometry", "summary.json"))
 knobs = dict(geo0["knobs"])
@@ -205,6 +206,33 @@ def measure(tag):
             "voltage_V": s.get("voltages", {}).get("SI_Anode")}
 
 
+def late_cathode(tag, bdir):
+    """2026-11-23: the SI_Cathode hits of a run and how many lie past 0.5 / 0.667 / 0.75 of the path through the inflector
+    (hit points mapped onto the run's design trajectory, tracking/late_hits.py; never the time of flight). None without
+    hit points or design state."""
+    s = jload(os.path.join(OUT, "bunch_{}.json".format(tag)))
+    d = np.load(os.path.join(OUT, "bunch_{}.npz".format(tag)), allow_pickle=True)
+    state = os.path.join(bdir, "si_state_spiral.pickle")
+    if not os.path.exists(state) or "hit_point" not in d.files:
+        return None
+    try:                                  # a diagnostic: never let it cost the report of an every-particle run
+        res = late_hits(d["crossed"], d["hit_electrode"], d["hit_point"], d["electrode_names"],
+                        design_trajectory(state, s.get("shift_z_m", 0.0)))
+    except Exception as exc:
+        stamp("  WARNING: late cathode hits not counted ({}: {})".format(type(exc).__name__, exc))
+        return None
+    return {"n_cathode": res["n_hits"], "n_cathode_from": {late_key(f): res["n_from"][float(f)] for f in LATE_FRACTIONS},
+            "n_particles": int(len(d["crossed"]))}
+
+
+def _late_txt(lc):
+    if not lc:
+        return "-"
+    c = [lc["n_cathode_from"][late_key(f)] for f in LATE_FRACTIONS]
+    return "{} | {} / {} / {} ({} mA)".format(lc["n_cathode"], *c, " / ".join(
+        "{:.4f}".format(a.current_ma * x / lc["n_particles"]) for x in c))
+
+
 def evaluate(t_exit, dz, label):
     bdir = geometry_for(t_exit)
     sdir = STEPS0 if bdir == BASIS0 else os.path.join(os.path.dirname(bdir), "steps")
@@ -277,6 +305,8 @@ if a.final:
                                     "--save-openpmd", os.path.join(OUT, "handoff_{}.h5".format(tag))] + extra)
             stamp("  done in {:.0f} min".format((time.time() - t0) / 60))
         final[tag] = measure(tag)
+        final[tag]["cathode_late"] = late_cathode(tag, bdir)
+        stamp("  {}: cathode hits | past 0.5 / 0.667 / 0.75 of the path: {}".format(tag, _late_txt(final[tag]["cathode_late"])))
 
 # ---------------------------------------------------------------- report
 L = ["# Space-charge levelling of {}".format(os.path.basename(RUN)), "",
@@ -298,16 +328,18 @@ for m in history:
 L += ["", "**Levelled: exit truncation {:.3f} deg, dz {:+.2f} mm (shift {:+.2f} mm from the run); height {:+.2f} mm, angle {:+.1f} mrad ({}).**".format(
     t_exit, 1e3 * dz, 1e3 * (dz - dz0), 1e3 * cur["z"], 1e3 * cur["zp"], "converged" if converged else "not converged")]
 if final:
-    L += ["", "## Every particle at the levelled setting", "", "| run | transmitted | core | tail | height [mm] | angle [mrad] | rms angle |", "|---|---|---|---|---|---|---|"]
+    L += ["", "## Every particle at the levelled setting", "", "| run | transmitted | core | tail | height [mm] | angle [mrad] | rms angle | "
+          "cathode hits | cathode past 0.5 / 0.667 / 0.75 of the path [particles (mA)] |", "|---|---|---|---|---|---|---|---|---|"]
     for tag, label in ([("vac_all_level", "no space charge")] +
                        ([("sc_all_level", "{:g} mA".format(a.current_ma))] if a.current_ma > 0 else [])):
         m = final.get(tag)
         if not m:
             continue
         t = m.get("tail") or {}
-        L.append("| {} | {:.2f} % | {} | {} | {:+.2f} | {:+.1f} | {:.1f} |".format(
+        L.append("| {} | {:.2f} % | {} | {} | {:+.2f} | {:+.1f} | {:.1f} | {} |".format(
             label, 100 * m["transmission"], "{:.2f} %".format(100 * t["core_transmission"]) if t else "-",
-            "{:.2f} %".format(100 * t["tail_transmission"]) if t else "-", 1e3 * m["z"], 1e3 * m["zp"], 1e3 * m["zp_rms"]))
+            "{:.2f} %".format(100 * t["tail_transmission"]) if t else "-", 1e3 * m["z"], 1e3 * m["zp"], 1e3 * m["zp_rms"],
+            _late_txt(m.get("cathode_late")) if m.get("cathode_late") else "- | -"))
     L += ["", "Hand-off files: {} (machine frame, electrode exit).".format(
               ", ".join("`sc_level/handoff_{}.h5`".format(t) for t in ("sc_all_level", "vac_all_level") if t in final)),
           "The levelled geometry: the STEP files of `sc_level/{}/steps` (exit truncation {:.3f} deg) shifted by {:+.2f} mm along z; "
