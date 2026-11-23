@@ -74,6 +74,10 @@ p.add_argument("--final", action="store_true")
 p.add_argument("--final-h", type=float, default=0.002)
 p.add_argument("--final-resolve-every", type=int, default=8)
 p.add_argument("--with-nosc", action="store_true", help="--final also runs every particle with no space charge (off by default)")
+p.add_argument("--cathode-late-margin-mm", type=float, default=0.0,
+               help="(2026-11-23) > 0: the every-particle table also shows the SOFT late-cathode count past 0.5 / 0.667 / 0.75 within "
+                    "this clearance of the cathode (late_hits.soft_late_count: hits there count 1, near misses (1 - d/margin)^2, from "
+                    "bunch.py's 1,000 recorded particles, scaled to every particle). 0 = as before")
 p.add_argument("--particles", default=os.path.join(DECK, "Particles", "MIT RFQ Beamdynamics", "ext3_exit.dst"))
 p.add_argument("--bfield", default=os.path.join(DECK, "Fields", "final1_baseline_1mm.pickle"))
 a = p.parse_args()
@@ -106,7 +110,8 @@ def run_cmd(cmd, log_path):
 
 from spyral_inflector.tracking.deck import particle_rows  # noqa: E402
 from spyral_inflector.tracking.geometry_point import build_geometry  # noqa: E402
-from spyral_inflector.tracking.late_hits import LATE_FRACTIONS, design_trajectory, late_hits, late_key  # noqa: E402
+from spyral_inflector.tracking.late_hits import (LATE_FRACTIONS, cathode_mesh, design_trajectory, late_hits, late_key,  # noqa: E402
+                                                 soft_late_count)
 
 geo0 = jload(os.path.join(RUN, "geometry", "summary.json"))
 knobs = dict(geo0["knobs"])
@@ -221,16 +226,34 @@ def late_cathode(tag, bdir):
     except Exception as exc:
         stamp("  WARNING: late cathode hits not counted ({}: {})".format(type(exc).__name__, exc))
         return None
-    return {"n_cathode": res["n_hits"], "n_cathode_from": {late_key(f): res["n_from"][float(f)] for f in LATE_FRACTIONS},
-            "n_particles": int(len(d["crossed"]))}
+    out = {"n_cathode": res["n_hits"], "n_cathode_from": {late_key(f): res["n_from"][float(f)] for f in LATE_FRACTIONS},
+           "n_particles": int(len(d["crossed"]))}
+    if a.cathode_late_margin_mm > 0:      # 2026-11-23: the soft count past each threshold, from the recorded trajectories
+        geo = os.path.join(os.path.dirname(bdir), "geometry", "state.pickle")
+        try:
+            dz = s.get("shift_z_m", 0.0)
+            V, T, _info = cathode_mesh(geo, state, dz)
+            trj = design_trajectory(state, dz)
+            soft = {late_key(f): soft_late_count(d["crossed"], d["hit_electrode"], d["hit_point"], d["electrode_names"], trj, d["traj"],
+                                                 d["traj_idx"], V, T, 1e-3 * a.cathode_late_margin_mm, f) for f in LATE_FRACTIONS}
+            out.update(margin_mm=a.cathode_late_margin_mm, soft={k: r["soft"] for k, r in soft.items()},
+                       soft_near={k: r["n_near_rec"] for k, r in soft.items()}, n_recorded=soft[late_key(LATE_FRACTIONS[0])]["n_recorded"])
+        except Exception as exc:
+            stamp("  WARNING: soft late-cathode count not computed ({}: {})".format(type(exc).__name__, exc))
+    return out
 
 
 def _late_txt(lc):
     if not lc:
         return "-"
     c = [lc["n_cathode_from"][late_key(f)] for f in LATE_FRACTIONS]
-    return "{} | {} / {} / {} ({} mA)".format(lc["n_cathode"], *c, " / ".join(
+    txt = "{} | {} / {} / {} ({} mA)".format(lc["n_cathode"], *c, " / ".join(
         "{:.4f}".format(a.current_ma * x / lc["n_particles"]) for x in c))
+    if lc.get("soft"):
+        txt += "; soft within {:g} mm {} ({} near of {} recorded)".format(
+            lc["margin_mm"], " / ".join("{:.1f}".format(lc["soft"][late_key(f)]) for f in LATE_FRACTIONS),
+            " / ".join(str(lc["soft_near"][late_key(f)]) for f in LATE_FRACTIONS), lc["n_recorded"])
+    return txt
 
 
 def evaluate(t_exit, dz, label):
@@ -329,7 +352,9 @@ L += ["", "**Levelled: exit truncation {:.3f} deg, dz {:+.2f} mm (shift {:+.2f} 
     t_exit, 1e3 * dz, 1e3 * (dz - dz0), 1e3 * cur["z"], 1e3 * cur["zp"], "converged" if converged else "not converged")]
 if final:
     L += ["", "## Every particle at the levelled setting", "", "| run | transmitted | core | tail | height [mm] | angle [mrad] | rms angle | "
-          "cathode hits | cathode past 0.5 / 0.667 / 0.75 of the path [particles (mA)] |", "|---|---|---|---|---|---|---|---|---|"]
+          "cathode hits | cathode past 0.5 / 0.667 / 0.75 of the path [particles (mA)]{} |".format(
+              "; soft count within {:g} mm of the cathode past each".format(a.cathode_late_margin_mm) if a.cathode_late_margin_mm > 0 else ""),
+          "|---|---|---|---|---|---|---|---|---|"]
     for tag, label in ([("vac_all_level", "no space charge")] +
                        ([("sc_all_level", "{:g} mA".format(a.current_ma))] if a.current_ma > 0 else [])):
         m = final.get(tag)

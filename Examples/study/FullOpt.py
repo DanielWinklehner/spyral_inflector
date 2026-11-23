@@ -42,6 +42,13 @@ profiles Q1(s), Q2(s) piecewise linearly on 3 nodes each and cut the rf phase sp
                              s / s_total; tracking/late_hits.py), never the time of flight, which misplaces slow particles. The cathode
                              hits past 0.5 / 0.667 / 0.75 are logged and reported for every evaluation and the --final run, whatever
                              the weight.
+  --cathode-late-margin-mm  (2026-11-23) the SOFT variant of that term: > 0 counts every particle that passes the late part within
+                             this clearance d of the cathode surface as (1 - d/margin)^2 and a late hit as 1 (late_hits.soft_late_count;
+                             d = exact distance from the recorded positions past f to the cathode of the evaluation's conductor mesh).
+                             Each evaluation then records every particle (bunch.py --record), the term uses the soft count, and the
+                             logs and tables show it next to the plain counts. The --final run keeps bunch.py's 1,000 recorded
+                             particles: its soft count is the exact hits plus the near misses scaled from those. 0 (default) = the
+                             plain count, bit for bit.
   --free-height             (2026-11-10) the electric radius A of the design orbit (= the inflector height; A = T / (q E / 2),
                              E = 2 V / gap) as a knob height_mm: the design voltage becomes T gap / A. Without it V/gap is the run's
                              and A is fixed. With B and T fixed, the hand-off radius AND the exit direction need A and k' together
@@ -203,6 +210,10 @@ p.add_argument("--cathode-late-from", type=float, default=0.5,
                help="where the late part of the cathode starts, as a fraction of the path along the run's design trajectory (0 = the "
                     "electrode entrance, 1 = the exit; 0.5 the second half, 0.667 the last third). A hit's place is its hit point mapped "
                     "onto the design trajectory (nearest point, s / s_total), never its time of flight")
+p.add_argument("--cathode-late-margin-mm", type=float, default=0.0,
+               help="(2026-11-23) > 0: the --w-cathode-late term uses the SOFT count -- a hit past --cathode-late-from counts 1, every "
+                    "other particle (1 - d/margin)^2 with d its smallest clearance to the cathode past that point (from the recorded "
+                    "trajectories; each evaluation records every particle). 0 = the plain hit count, bit for bit; needs its own --out-name")
 p.add_argument("--min-gap", type=float, default=0.0,
                help="minimum anode-cathode distance [mm] (Daniel, 2026-10-15: the electrodes nearly touched at the exit end - a sure "
                     "spark). Measured exactly on the evaluation's solids; 0 = off")
@@ -230,6 +241,10 @@ if (a.w_r > 0 and a.r_target_mm is None) or (a.w_alpha > 0 and a.alpha_target_de
     raise SystemExit("--w-r needs --r-target-mm and --w-alpha needs --alpha-target-deg")
 if not 0.0 <= a.cathode_late_from <= 1.0:
     raise SystemExit("--cathode-late-from is a fraction of the path through the inflector, 0..1; got {:g}".format(a.cathode_late_from))
+if not a.cathode_late_margin_mm >= 0.0:
+    raise SystemExit("--cathode-late-margin-mm is a clearance in mm, >= 0; got {:g}".format(a.cathode_late_margin_mm))
+SOFT = a.cathode_late_margin_mm > 0
+REC_ARGS = ["--record", 10 ** 7] if SOFT else []      # the soft count needs every particle's positions (bunch.py: min(n, record))
 
 # NAMES / UNITS / LO / HI are set after the seed is read: the run says how many quads there are
 
@@ -265,7 +280,8 @@ def run_cmd(cmd, log_path):
 
 from spyral_inflector.tracking.deck import particle_rows  # noqa: E402
 from spyral_inflector.tracking.geometry_point import build_geometry, rmtree_retry  # noqa: E402
-from spyral_inflector.tracking.late_hits import LATE_FRACTIONS, design_trajectory, late_hits, late_key  # noqa: E402
+from spyral_inflector.tracking.late_hits import (LATE_FRACTIONS, cathode_mesh, design_trajectory, late_hits, late_key,  # noqa: E402
+                                                 soft_late_count)
 from PyPATools.field import Field  # noqa: E402
 
 # ---------------------------------------------------------------- the seed
@@ -456,7 +472,9 @@ _res_names = (["{}angle/3mrad x{:g}".format("robust " if a.robust_angle else "",
               + (["dE/1keV x{:g}".format(a.w_de)] if a.w_de > 0 else []) + (["phase/10deg x{:g}".format(a.w_dt)] if a.w_dt > 0 else [])
               + (["lost/1pt x{:g}".format(a.w_loss)] if a.w_loss > 0 else []) + (["lost on HV/1pt x{:g}".format(a.w_hv)] if a.w_hv > 0 else [])
               + (["lost on anode/1pt x{:g}".format(a.w_anode)] if a.w_anode > 0 else [])
-              + (["lost on cathode past {:g} of the path/1pt x{:g}".format(a.cathode_late_from, a.w_cathode_late)]
+              + ((["lost on cathode past {:g} of the path/1pt x{:g}".format(a.cathode_late_from, a.w_cathode_late)] if not SOFT else
+                  ["soft count on cathode past {:g} of the path, margin {:g} mm/1pt x{:g}".format(
+                      a.cathode_late_from, a.cathode_late_margin_mm, a.w_cathode_late)])
                  if a.w_cathode_late > 0 else [])
               + (["steel"] if a.w_fit > 0 else []) + (["gap<{:g}mm x{:g}/mm".format(a.min_gap, a.w_gap)] if a.min_gap > 0 else [])
               + (["hand-off r-{:g}mm/1mm x{:g}".format(a.r_target_mm, a.w_r)] if a.w_r > 0 else [])
@@ -474,10 +492,10 @@ if a.dry_run:
           "--rotate-all {} --rotate-quads {} --quad-voltages {} --energy-mev {:.6f}{}".format(
               GRID_RES, a.geo_h, BFIELD, R, " ".join(map(str, QROT)), " ".join(["0"] * NQ), ENERGY, " --drop D*" if a.drop_quad_poles else ""))
     stamp("  python -m spyral_inflector.tracking.bunch --tag spiral --particles {} --bfield {} --phi {} --superpose {} --current-ma {} "
-          "--handoff-frame machine --handoff-distance 0.0 --n {}{}{} --h {} --resolve-every {} --shift-z <dz - dz0> --vscale <vscale> --no-plot".format(
+          "--handoff-frame machine --handoff-distance 0.0 --n {}{}{} --h {} --resolve-every {} --shift-z <dz - dz0> --vscale <vscale> --no-plot{}".format(
               PARTICLES, BFIELD, PHI, " ".join("{:g}".format(v) for v in _super), a.current_ma, a.n,
               " --stragglers --sc-min-particles {}".format(a.sc_min_particles) if WHOLE else "", " --sc" if a.current_ma > 0 else "", a.h,
-              a.resolve_every))
+              a.resolve_every, " " + " ".join(str(v) for v in REC_ARGS) if REC_ARGS else ""))
     stamp("  copied per evaluation: " + ", ".join(["ef_itp_q{}.pickle".format(i + 1) for i in range(NQ)] +
                                                  ["ef_itp_q{}skew.pickle".format(i + 1) for i in range(NQ) if QALPHA[i] != 0.0 and SKEW[i]]))
     stamp("  output folder {}".format(OUT))
@@ -502,10 +520,15 @@ if evals:
 with open(META, "w") as fh:
     json.dump(meta_now, fh, indent=1)
 if a.w_cathode_late > 0:
-    _stale = [e["tag"] for e in evals if e["measure"] is not None and e["measure"].get("cathode_late_from") != a.cathode_late_from]
+    _stale = [e["tag"] for e in evals if e["measure"] is not None and (e["measure"].get("cathode_late_from") != a.cathode_late_from or
+              (SOFT and e["measure"].get("cathode_late_margin_mm") != a.cathode_late_margin_mm))]
     if _stale:
-        stamp("  WARNING: {} cached evaluation(s) carry no late-cathode count at {:g} ({}...): their term is 10 x the weight; "
-              "use a new --out-name".format(len(_stale), a.cathode_late_from, ", ".join(_stale[:5])))
+        stamp("  WARNING: {} cached evaluation(s) carry no late-cathode {}count at {:g}{} ({}...): their term is 10 x the weight; "
+              "use a new --out-name".format(len(_stale), "soft " if SOFT else "", a.cathode_late_from,
+                                            " with a {:g} mm margin".format(a.cathode_late_margin_mm) if SOFT else "", ", ".join(_stale[:5])))
+if SOFT:
+    stamp("  soft late-cathode count: margin {:g} mm past {:g} of the path; every particle of an evaluation is recorded ({})".format(
+        a.cathode_late_margin_mm, a.cathode_late_from, " ".join(str(v) for v in REC_ARGS)))
 
 
 def key_of(x):
@@ -545,18 +568,53 @@ def cathode_late(d, s, n_all, state=None):
     return out
 
 
+def cathode_soft(d, s, n_all, state=None, geo_state=None):
+    """2026-11-23, --cathode-late-margin-mm > 0: the soft late-cathode count (late_hits.soft_late_count) past
+    --cathode-late-from: hits there count 1, every other particle (1 - d/margin)^2, d = its smallest clearance to the
+    cathode surface past that point, from the recorded trajectories; f_soft_cathode_late = soft / every particle of the run.
+    state: the bunch run's design state (as cathode_late); geo_state: the geometry's state.pickle with the conductor mesh
+    (default: <basis folder>/../geometry/state.pickle). The cathode is put in the tracking frame from the two design
+    trajectories (late_hits.cathode_mesh). Without trajectories, mesh or state the soft count is None."""
+    out = {"cathode_late_margin_mm": a.cathode_late_margin_mm, "soft_cathode_late": None, "f_soft_cathode_late": None,
+           "n_soft_near": None, "n_recorded": None, "soft_exact": None}
+    if state is None:
+        bd = (s.get("superpose") or {}).get("basis_dir")
+        state = os.path.join(bd, "si_state_spiral.pickle") if bd else None
+    if geo_state is None and state is not None:
+        geo_state = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(state))), "geometry", "state.pickle")
+    if (state is None or not os.path.exists(state) or geo_state is None or not os.path.exists(geo_state)
+            or "traj" not in d.files or "hit_point" not in d.files):
+        return out
+    try:
+        dz = s.get("shift_z_m", 0.0)
+        V, T, info = cathode_mesh(geo_state, state, dz)
+        res = soft_late_count(d["crossed"], d["hit_electrode"], d["hit_point"], d["electrode_names"], design_trajectory(state, dz),
+                              d["traj"], d["traj_idx"], V, T, 1e-3 * a.cathode_late_margin_mm, a.cathode_late_from)
+    except Exception as exc:              # a diagnostic until it is the term: never let it fail an evaluation
+        stamp("  WARNING: soft late-cathode count not computed ({}: {})".format(type(exc).__name__, exc))
+        return out
+    out.update(soft_cathode_late=res["soft"], f_soft_cathode_late=res["soft"] / n_all, n_soft_near=res["n_near_rec"],
+               n_recorded=res["n_recorded"], soft_exact=res["exact"], soft_frame_mismatch_m=info["trj_mismatch_m"])
+    return out
+
+
 def _late_txt(m):
     """The cathode hits past 0.5 / 0.667 / 0.75 of the path as particles and as current (the run's current shared by its
-    particles), or '-' for a measure without them."""
+    particles), or '-' for a measure without them; with a soft count (--cathode-late-margin-mm) that count after it."""
     nf = m.get("n_cathode_from")
     if not nf:
         return "-"
     c = [int(nf.get(late_key(f), 0)) for f in LATE_FRACTIONS]
     n_all = float(m.get("n_particles") or 1)
-    return "{} / {} / {} ({} mA)".format(*c, " / ".join("{:.4f}".format(a.current_ma * x / n_all) for x in c))
+    txt = "{} / {} / {} ({} mA)".format(*c, " / ".join("{:.4f}".format(a.current_ma * x / n_all) for x in c))
+    if m.get("soft_cathode_late") is not None:
+        txt += "; soft past {:g} within {:g} mm {:.1f} ({} near{})".format(
+            m["cathode_late_from"], m["cathode_late_margin_mm"], m["soft_cathode_late"], m["n_soft_near"],
+            "" if m.get("soft_exact") else ", estimated from {} recorded".format(m["n_recorded"]))
+    return txt
 
 
-def measure(out_dir, tag, core_only=None, state=None):
+def measure(out_dir, tag, core_only=None, state=None, geo_state=None):
     core_only = a.core_only if core_only is None else core_only
     s = jload(os.path.join(out_dir, "bunch_{}.json".format(tag)))
     d = np.load(os.path.join(out_dir, "bunch_{}.npz".format(tag)), allow_pickle=True)
@@ -621,6 +679,8 @@ def measure(out_dir, tag, core_only=None, state=None):
             "f_lost_anode": lbe.get("SI_Anode", 0) / n_all,
             "voltage_V": s.get("voltages", {}).get("SI_Anode")}
     out.update(cathode_late(d, s, n_all, state))       # 2026-11-23: where along the path the cathode hits lie
+    if SOFT:                                           # 2026-11-23: and how close the late path comes to the cathode
+        out.update(cathode_soft(d, s, n_all, state, geo_state))
     return out
 
 
@@ -652,7 +712,11 @@ def residuals(m):
     if a.w_anode > 0:
         r.append(a.w_anode * 100.0 * m.get("f_lost_anode", 0.0))   # one point lost on SI_Anode = one unit
     if a.w_cathode_late > 0:      # one point lost on SI_Cathode past --cathode-late-from = one unit (measured at THIS threshold)
-        fl = m.get("f_cathode_late") if m.get("cathode_late_from") == a.cathode_late_from else None
+        if SOFT:                  # the soft count, one point of it = one unit (measured at THIS threshold and margin)
+            fl = (m.get("f_soft_cathode_late") if m.get("cathode_late_from") == a.cathode_late_from
+                  and m.get("cathode_late_margin_mm") == a.cathode_late_margin_mm else None)
+        else:
+            fl = m.get("f_cathode_late") if m.get("cathode_late_from") == a.cathode_late_from else None
         r.append(a.w_cathode_late * (100.0 * fl if fl is not None else 10.0))
     if a.w_fit > 0:
         r.append(a.w_fit * float(m.get("n_steel", 0)) / 1.0)          # one conductor mesh vertex in pole steel = one unit
@@ -754,9 +818,9 @@ def evaluate(x):
         _g = (jload(os.path.join(gdir, "summary.json")).get("electrode_gap") or {}).get("min_mm")
         spiral_basis(gdir, sdir, bdir, os.path.join(edir, "log_basis_spiral.txt"))
         t_basis = time.time() - t0 - t_geo
-        run_cmd(bunch_cmd(bdir, sdir, edir, tag, SUPER, dz_mm, vscale, a.n, WHOLE, a.h, a.resolve_every) + ["--no-plot"],
+        run_cmd(bunch_cmd(bdir, sdir, edir, tag, SUPER, dz_mm, vscale, a.n, WHOLE, a.h, a.resolve_every) + ["--no-plot"] + REC_ARGS,
                 os.path.join(edir, "log_bunch.txt"))
-        m = measure(edir, tag, state=os.path.join(bdir, "si_state_spiral.pickle"))
+        m = measure(edir, tag, state=os.path.join(bdir, "si_state_spiral.pickle"), geo_state=os.path.join(gdir, "state.pickle"))
         m["n_steel"] = n_steel
         m["electrode_gap_mm"] = _g
         m["vscale"] = vscale
@@ -926,7 +990,8 @@ if a.final or a.final_only or a.interim:
     superpose = [v for q, al in zip([vb[q] for q in QN], QALPHA) for v in (q, al)]
     run_cmd(bunch_cmd(fbdir, sdir, fdir, ftag, superpose, vb["dz_mm"], vb["vscale"], a.final_n, True, a.final_h, a.final_resolve_every) +
             ["--save-openpmd", os.path.join(fdir, "handoff_{}.h5".format(ftag))], os.path.join(fdir, "log_{}.txt".format(ftag)))
-    mf = measure(fdir, ftag, core_only=False, state=os.path.join(fbdir, "si_state_spiral.pickle"))
+    mf = measure(fdir, ftag, core_only=False, state=os.path.join(fbdir, "si_state_spiral.pickle"),
+                 geo_state=os.path.join(gdir, "state.pickle"))
     mf["electrode_gap_mm"] = best["measure"].get("electrode_gap_mm")
     ref_tag = "{}_all_level".format("sc" if a.current_ma > 0 else "vac")
     ref_dir = os.path.join(RUN, "sc_level")
