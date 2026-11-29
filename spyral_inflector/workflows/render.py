@@ -57,6 +57,10 @@ def main(argv=None):
     p.add_argument("--n-tracks", type=int, default=0,
                    help="draw this many evenly spaced recorded tracks (0 = all); 1000 on a full record picks the same particles "
                         "as bunch.py's default 1000-track recorder")
+    p.add_argument("--loss-points", action="store_true",
+                   help="also mark where EVERY lost particle ends (not only the recorded tracks), coloured by the element it hit: "
+                        "anode, cathode, quadrupole poles, grounded housing (incl. the exit opening past the exit plane), "
+                        "other grounded plates and apertures (2026-11-22)")
     a = p.parse_args(argv)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
 
@@ -138,6 +142,31 @@ def main(argv=None):
             tracks.append((x, fate))
     n_ok = sum(f == "ok" for _, f in tracks)
     n_lost = sum(f == "lost" for _, f in tracks)
+    # end points of every lost particle (deck frame m -> BCS mm), grouped by what they hit
+    LOSS_GROUPS = (("anode", "#7a0010"), ("cathode", "#08306b"), ("quadrupole poles", "#a65c00"), ("housing", "#111111"),
+                   ("plates / apertures", "#6a3d9a"))
+    loss_pts = {g: np.zeros((0, 3)) for g, _c in LOSS_GROUPS}
+    if a.loss_points:
+        _names = [str(s) for s in d["electrode_names"]] if "electrode_names" in d.files else []
+
+        def _group(nm):
+            if nm == "SI_Anode":
+                return "anode"
+            if nm == "SI_Cathode":
+                return "cathode"
+            if nm.startswith("D") and nm[1:].isdigit():
+                return "quadrupole poles"
+            if "housing" in nm.lower():
+                return "housing"
+            return "plates / apertures"
+
+        _grp = np.array([_group(_names[h]) if 0 <= h < len(_names) else "" for h in hit])
+        for g, _c in LOSS_GROUPS:
+            sel = (hit >= 0) & (_grp == g) & ~post & np.all(np.isfinite(hit_point), axis=1)
+            pts = hit_point[sel]
+            if g == "housing" and post_point is not None:
+                pts = np.vstack([pts, post_point[post & np.all(np.isfinite(post_point), axis=1)]])
+            loss_pts[g] = 1e3 * pts * np.array([1.0, 1.0, -1.0])
     OK, LOST, OTHER = "#2f9e44", "#e03131", "#868e96"
     title = a.title or os.path.basename(os.path.dirname(os.path.dirname(a.npz)))
     sub = "{:g} mA, all particles (core + RFQ tail), {:.1f} % transmitted; green transmitted, red lost ({} recorded tracks)".format(
@@ -165,6 +194,11 @@ def main(argv=None):
             continue
         col, al, lw = {"ok": (OK, 0.45, 0.4), "lost": (LOST, 0.55, 0.45)}.get(fate, (OTHER, 0.5, 0.4))
         ax.plot(x[:, 0], x[:, 1], x[:, 2], color=col, lw=lw, alpha=al, zorder=3 if fate == "ok" else 2)
+    for g, c in LOSS_GROUPS:
+        q = loss_pts[g]
+        q = q[q[:, 2] >= a.zmin]
+        if len(q):
+            ax.scatter(q[:, 0], q[:, 1], q[:, 2], s=1.5, c=c, alpha=0.7, depthshade=False, zorder=4, linewidths=0)
     # the frame is the metal plus the transmitted and lost tracks: a handful of tail particles that turn round and leave
     # upstream ('other', still alive at the end) ran to z = 900 mm and squashed the views (2026-10-20); they are still
     # drawn, clipped at the frame
@@ -185,6 +219,9 @@ def main(argv=None):
     for lab, col in (("anode (+V)", "#d6614d"), ("cathode (-V)", "#4f8fc0"), ("quadrupole poles", "#f08a24"),
                      ("grounded plates", "#8c8c8c")):
         ax.plot([], [], color=col, lw=7, alpha=0.6, label=lab)
+    if a.loss_points:
+        for g, c in LOSS_GROUPS:
+            ax.plot([], [], ls="none", marker="o", ms=4, color=c, label="end of lost particle: {} ({:,d})".format(g, len(loss_pts[g])))
     ax.legend(loc="upper left", fontsize=9, frameon=False)
     fig.tight_layout()
     fig.savefig(a.out + "_render.png", dpi=110)
@@ -218,6 +255,10 @@ def main(argv=None):
         for x, fate in tracks:
             col, al, lw = {"ok": (OK, 0.5, 0.4), "lost": (LOST, 0.6, 0.4)}.get(fate, (OTHER, 0.5, 0.4))
             ax.plot(x[:, axis], x[:, 2], color=col, lw=lw, alpha=al, zorder=3 if fate == "ok" else 2)
+        for g, c in LOSS_GROUPS:
+            q = loss_pts[g]
+            if len(q):
+                ax.scatter(q[:, axis], q[:, 2], s=1.2, c=c, alpha=0.7, zorder=5, linewidths=0)
         ax.axhline(0.0, color="k", lw=0.6, ls=":", zorder=4)
         ax.set_xlim(hlo, hhi)
         ax.set_ylim(zlo, zhi)
