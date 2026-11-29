@@ -34,10 +34,10 @@ profiles Q1(s), Q2(s) piecewise linearly on 3 nodes each and cut the rf phase sp
   --w-loss, --w-hv           (2026-10-24) QuadOptN's loss terms: w * 100 * (1 - T) and w * points lost on HV electrodes, so a
                              shape round sees transmission (sp1's objective did not).
   --w-anode                  (2026-11-22) w * points lost on SI_Anode alone (one point = one unit), next to --w-hv: the
-                             anode singled out (Daniel, for the narrow-gap stage-3 design).
+                             anode singled out (a narrow-gap design loses most of its beam on the anode).
   --w-cathode-late, --cathode-late-from  (2026-11-23) w * points lost on SI_Cathode at or past the fraction f of the path
                              through the inflector (0 = electrode entrance, 1 = exit; f 0.5 = the second half, 0.667 the last third),
-                             on the anode term's scale (Daniel: the cathode's second half or last third at zero losses). Where a hit
+                             on the anode term's scale (the aim: no losses on the cathode's second half or last third). Where a hit
                              lies comes from GEOMETRY: the hit point mapped onto the run's design trajectory (nearest point,
                              s / s_total; tracking/late_hits.py), never the time of flight, which misplaces slow particles. The cathode
                              hits past 0.5 / 0.667 / 0.75 are logged and reported for every evaluation and the --final run, whatever
@@ -152,7 +152,7 @@ p.add_argument("--sc-min-particles", type=int, default=200,
 p.add_argument("--seed-only", action="store_true", help="evaluate the seed, write the report, no DFO-LS (smoke tests)")
 p.add_argument("--best-min-gap", type=float, default=None,
                help="the winner (best_knobs.json) is the best evaluation whose anode-cathode gap is at least this [mm]: a hard rule on "
-                    "top of the soft --min-gap residual (2026-11-22, the v7 night: a 7.8 mm point won by a hair)")
+                    "top of the soft --min-gap residual, under which a point just inside the limit can win by a hair")
 p.add_argument("--final", action="store_true",
                help="after DFO-LS, re-run the WINNER with EVERY particle of the RFQ file (core + tail, --stragglers) at --current-ma: "
                     "its spiral basis re-solved, SCLevel --final's space-charge settings (--final-h, --final-resolve-every), hand-off "
@@ -233,8 +233,8 @@ p.add_argument("--alpha-target-deg", type=float, default=None,
                help="target angle of the mean momentum at the hand-off from the local tangent, + = outward [deg]")
 p.add_argument("--w-alpha", type=float, default=0.0, help="weight of (alpha - target) / 1 deg; 0 = off")
 p.add_argument("--max-volt-kv", type=float, default=0.0,
-               help="cap on the OPERATING spiral voltage [kV per electrode] = the centering solve x vscale (2026-11-21: +-13 kV for "
-                    "the low-voltage case, +-16 kV at most for the high-voltage one). One-sided residual; 0 = off")
+               help="cap on the OPERATING spiral voltage [kV per electrode] = the centering solve x vscale (e.g. the power-supply "
+                    "or breakdown limit of the design). One-sided residual; 0 = off")
 p.add_argument("--w-volt", type=float, default=10.0, help="weight of the voltage cap residual: w * (V - cap) per 0.1 kV over")
 a = p.parse_args()
 if (a.w_r > 0 and a.r_target_mm is None) or (a.w_alpha > 0 and a.alpha_target_deg is None):
